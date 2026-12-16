@@ -158,6 +158,29 @@ def _source_selector_matches(node: DbtNode, selector: str) -> bool:
     return fnmatch(node.package_name or "", package) and fnmatch(source_name, source) and fnmatch(table_name, table)
 
 
+def _path_selector_matches(file_path: Path, selector: str) -> bool:
+    """
+    True if the text of a ``path:`` selector is found in the node's file path, starting at the beginning of a folder
+    or file name and ending at the end of one. So ``models/marts`` matches ``models/marts/orders.sql`` but not
+    ``models/marts_eu/orders.sql``. A selector that ends with ``*`` may end inside a name: ``models/mart*`` matches
+    both.
+    """
+    text = selector.rstrip("*")
+    if not text:
+        return True
+    may_end_inside_name = text != selector
+    path = file_path.as_posix()
+    start = path.find(text)
+    while start != -1:
+        end = start + len(text)
+        starts_name = start == 0 or text.startswith("/") or path[start - 1] == "/"
+        ends_name = may_end_inside_name or end == len(path) or text.endswith("/") or path[end] == "/"
+        if starts_name and ends_name:
+            return True
+        start = path.find(text, start + 1)
+    return False
+
+
 def _check_nested_value_in_dict(dict_: dict[Any, Any], pattern: str) -> bool:
     """
     Given a dictionary dict_, identify if the pattern defined in pattern happens on the dictionary.
@@ -344,8 +367,10 @@ class GraphSelector:
         # Index nodes by name, we can improve performance by doing this once
         # for multiple GraphSelectors
         if PATH_SELECTOR in self.node_name:
-            path_selection = self.node_name[len(PATH_SELECTOR) :].rstrip("*")
-            root_nodes.update({node_id for node_id, node in nodes.items() if path_selection in str(node.file_path)})
+            path_selection = self.node_name[len(PATH_SELECTOR) :]
+            root_nodes.update(
+                {node_id for node_id, node in nodes.items() if _path_selector_matches(node.file_path, path_selection)}
+            )
 
         elif TAG_SELECTOR in self.node_name:
             tag_selection = self.node_name[len(TAG_SELECTOR) :]

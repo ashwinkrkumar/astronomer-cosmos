@@ -442,6 +442,57 @@ def test_select_nodes_by_select_path():
     assert selected == expected
 
 
+def test_select_nodes_by_path_with_graph_operator_matches_whole_names():
+    """A graph operator does not turn ``path:`` into a search for part of a name: ``marts`` is not ``marts_eu``."""
+
+    def model(name: str, folder: str, depends_on: list[str], path_base: Path = SAMPLE_PROJ_PATH) -> DbtNode:
+        return DbtNode(
+            unique_id=f"{DbtResourceType.MODEL.value}.{SAMPLE_PROJ_PATH.stem}.{name}",
+            resource_type=DbtResourceType.MODEL,
+            depends_on=depends_on,
+            path_base=path_base,
+            original_file_path=Path(f"{folder}/{name}.sql"),
+        )
+
+    stg_orders = model("stg_orders", "models/staging", [])
+    orders = model("orders", "models/marts", [stg_orders.unique_id])
+    report = model("report", "models/reports", [orders.unique_id])
+    stg_eu_orders = model("stg_eu_orders", "models/staging", [])
+    eu_orders = model("eu_orders", "models/marts_eu", [stg_eu_orders.unique_id])
+    eu_report = model("eu_report", "models/reports", [eu_orders.unique_id])
+    nodes = {node.unique_id: node for node in (stg_orders, orders, report, stg_eu_orders, eu_orders, eu_report)}
+
+    def selected(**filters: list[str]) -> set[str]:
+        return set(select_nodes(project_dir=SAMPLE_PROJ_PATH, nodes=nodes, **filters))
+
+    marts_and_parents = {stg_orders.unique_id, orders.unique_id}
+    marts_and_children = {orders.unique_id, report.unique_id}
+    marts_eu_and_parents = {stg_eu_orders.unique_id, eu_orders.unique_id}
+    for path in ("path:models/marts", "models/marts", "path:models/marts/", "path:/marts/", "path:marts"):
+        assert selected(select=[f"+{path}"]) == marts_and_parents, path
+        assert selected(select=[f"{path}+"]) == marts_and_children, path
+    assert selected(select=[f"+path:{SAMPLE_PROJ_PATH}/models/marts"]) == marts_and_parents
+    assert selected(select=["+path:models/marts/orders.sql"]) == marts_and_parents
+    assert selected(select=["+path:orders.sql"]) == marts_and_parents
+    assert selected(exclude=["+path:models/marts"]) == set(nodes) - marts_and_parents
+    assert selected(exclude=["path:models/marts+"]) == set(nodes) - marts_and_children
+    # Part of a folder or file name matches only when the selector ends with a star.
+    assert selected(select=["+path:models/mart"]) == set()
+    assert selected(select=["+path:models/marts/order"]) == set()
+    assert selected(select=["+path:models/mart*"]) == marts_and_parents | marts_eu_and_parents
+    assert selected(select=["+path:models/marts/order*"]) == marts_and_parents
+    assert selected(select=["+path:models/marts/*"]) == marts_and_parents
+    assert selected(select=["+path:*"]) == set(nodes)
+    # The file path can be relative, and the text can first occur inside another name ("dbt_models").
+    relative_nodes = {
+        node.unique_id: node
+        for node in (model("a", "models", [], Path(".")), model("b", "models", [], Path("dbt_models")))
+    }
+    for select in ("+path:models", "+path:"):
+        selected_ids = set(select_nodes(project_dir=Path("."), nodes=relative_nodes, select=[select]))
+        assert selected_ids == set(relative_nodes), select
+
+
 def test_select_nodes_with_slash_but_no_path_selector():
     selected = select_nodes(project_dir=SAMPLE_PROJ_PATH, nodes=sample_nodes, select=["gen2/models"])
     expected = {
